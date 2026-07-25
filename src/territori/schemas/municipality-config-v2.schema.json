@@ -1,0 +1,514 @@
+{
+  "$id": "https://generatore-territori.local/schemas/municipality-config-v2.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "coordinate_quality": {
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "duplicate_cross_street_limit": {
+          "default": 2,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "minimum_publishable_percent": {
+          "default": 99,
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "same_street_neighbor_high_confidence_m": {
+          "default": 250,
+          "minimum": 1,
+          "type": "number"
+        },
+        "same_street_suspicious_m": {
+          "default": 1500,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "engine": {
+      "additionalProperties": false,
+      "properties": {
+        "default_mode": {
+          "enum": [
+            "strict",
+            "automatic",
+            "exploratory"
+          ]
+        },
+        "exploratory_multiplier": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_iterations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offline": {
+          "type": "boolean"
+        },
+        "seed": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seed",
+        "max_iterations",
+        "offline",
+        "default_mode"
+      ],
+      "type": "object"
+    },
+    "exceptions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "approver": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "match": {
+            "type": "object"
+          },
+          "origin": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "regression_test": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "review_after": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "approved",
+              "provisional",
+              "data_quality_blocked",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "origin",
+          "date",
+          "status",
+          "author",
+          "regression_test"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "geography": {
+      "additionalProperties": false,
+      "properties": {
+        "barriers": {
+          "default": [],
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "borrow_rules": {
+          "default": [],
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "component_merges": {
+          "default": [],
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "forced_address_attachments": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "required": [
+                  "addresses"
+                ]
+              },
+              {
+                "required": [
+                  "streets"
+                ]
+              },
+              {
+                "required": [
+                  "address_regex"
+                ]
+              }
+            ],
+            "properties": {
+              "address_regex": {
+                "type": "string"
+              },
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "exclude_special_targets": {
+                "default": true,
+                "type": "boolean"
+              },
+              "label": {
+                "type": "string"
+              },
+              "mark_target_special": {
+                "default": false,
+                "type": "boolean"
+              },
+              "max_distance_m": {
+                "default": 3000,
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "prefer_same_street": {
+                "default": true,
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "strategy": {
+                "enum": [
+                  "nearest_territory"
+                ],
+                "type": "string"
+              },
+              "streets": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "zones": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "strategy"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "locked_zones": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "manual_coordinates": {
+          "additionalProperties": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "satellite_donor_preferences": {
+          "default": {},
+          "type": "object"
+        },
+        "service_bbox": {
+          "additionalProperties": false,
+          "properties": {
+            "max_lat": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            "max_lon": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "min_lat": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            "min_lon": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          "required": [
+            "min_lat",
+            "max_lat",
+            "min_lon",
+            "max_lon"
+          ],
+          "type": "object"
+        },
+        "special_territories": {
+          "default": [],
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "street_aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "service_bbox"
+      ],
+      "type": "object"
+    },
+    "input": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "additionalProperties": false,
+          "properties": {
+            "civic": {
+              "type": "string"
+            },
+            "families": {
+              "type": "string"
+            },
+            "latitude": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longitude": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "street": {
+              "type": "string"
+            },
+            "zone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "street",
+            "civic",
+            "families",
+            "zone"
+          ],
+          "type": "object"
+        },
+        "schema_id": {
+          "default": "census-v1",
+          "type": "string"
+        },
+        "sheet": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "sheet",
+        "columns"
+      ],
+      "type": "object"
+    },
+    "municipality": {
+      "additionalProperties": false,
+      "properties": {
+        "country": {
+          "default": "IT",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "timezone": {
+          "default": "Europe/Rome",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "paths": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline_refinement_report": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "baseline_territories": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "comparison_territories": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "geocoding_cache": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "graph": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "legacy_config_snapshot": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "quality_baseline_report": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "residual_decisions": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "walking_cache": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "graph",
+        "geocoding_cache",
+        "walking_cache",
+        "baseline_territories",
+        "comparison_territories",
+        "quality_baseline_report",
+        "residual_decisions",
+        "baseline_refinement_report"
+      ],
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 2
+    },
+    "targets": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_max": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "accepted_min": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "families": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ideal_max": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ideal_min": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximum_manual_cases": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minimum_weighted_autonomy_percent": {
+          "default": 95,
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "families",
+        "ideal_min",
+        "ideal_max",
+        "accepted_min",
+        "accepted_max"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "municipality",
+    "input",
+    "paths",
+    "targets",
+    "engine",
+    "geography",
+    "exceptions"
+  ],
+  "title": "Generatore di Territori - configurazione comunale V2",
+  "type": "object"
+}

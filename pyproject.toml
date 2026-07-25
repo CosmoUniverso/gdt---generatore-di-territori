@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "generatore-di-territori"
+version = "16.0.0rc11"
+description = "Generatore, validatore e verificatore topologico di territori pedonali"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11,<3.15"
+authors = [{name = "GDT contributors"}]
+dependencies = [
+  "jsonschema>=4.23,<5",
+  "networkx>=3.3,<4",
+  "numpy>=2.0,<3",
+  "openpyxl>=3.1,<4",
+  "pandas>=2.2,<3",
+  "Pillow>=10,<12",
+  "requests>=2.31,<3",
+  "scikit-learn>=1.5,<2",
+  "scipy>=1.13,<2",
+  "shapely>=2.0,<3",
+  "xlsxwriter>=3.2,<4",
+]
+
+[project.optional-dependencies]
+test = [
+  "hypothesis>=6.112,<7",
+  "pytest>=8,<10",
+  "pytest-cov>=5,<8",
+]
+build = ["build>=1.2,<2"]
+
+[project.scripts]
+territori = "territori.cli:main"
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests", "tests_v16"]
+pythonpath = ["src"]
+markers = [
+  "real_data: usa il censimento privato indicato da GENERATORE_TERRITORI_REAL_DATA",
+  "slow: esegue una o più generazioni complete",
+  "release_blocker: requisito rigido che deve passare prima della release",
+  "property: test property-based",
+  "synthetic: dataset sintetico",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+territori = ["schemas/*.json"]

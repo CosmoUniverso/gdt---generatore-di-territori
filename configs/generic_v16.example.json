@@ -1,0 +1,71 @@
+{
+  "coordinate_quality": {
+    "duplicate_cross_street_limit": 3,
+    "minimum_publishable_percent": 99.0,
+    "same_street_neighbor_high_confidence_m": 250,
+    "same_street_suspicious_m": 1500
+  },
+  "engine": {
+    "default_mode": "automatic",
+    "exploratory_multiplier": 3,
+    "max_iterations": 8,
+    "offline": true,
+    "seed": 1
+  },
+  "exceptions": [],
+  "geography": {
+    "barriers": [],
+    "borrow_rules": [],
+    "component_merges": [],
+    "forced_address_attachments": [],
+    "locked_zones": [],
+    "manual_coordinates": {},
+    "satellite_donor_preferences": {},
+    "service_bbox": {
+      "max_lat": 46.0,
+      "max_lon": 10.0,
+      "min_lat": 45.0,
+      "min_lon": 8.0
+    },
+    "special_territories": [],
+    "street_aliases": {}
+  },
+  "input": {
+    "columns": {
+      "civic": "Civico",
+      "families": "N. famiglie",
+      "latitude": null,
+      "longitude": null,
+      "street": "Via",
+      "zone": "Zona"
+    },
+    "schema_id": "census-v1",
+    "sheet": "Master indirizzi"
+  },
+  "municipality": {
+    "country": "IT",
+    "id": "comune-esempio",
+    "name": "Comune di esempio",
+    "timezone": "Europe/Rome"
+  },
+  "paths": {
+    "baseline_refinement_report": "../data/baseline_refinement.json",
+    "baseline_territories": "../data/territori_baseline.xlsx",
+    "comparison_territories": "../data/territori_precedenti.xlsx",
+    "geocoding_cache": "../data/geocodifica_cache.sqlite",
+    "graph": "../data/rete_pedonale.graphml",
+    "quality_baseline_report": "../data/baseline_audit.json",
+    "residual_decisions": "../data/residual_decisions.json",
+    "walking_cache": "../data/distanze_pedonali.npz"
+  },
+  "schema_version": 2,
+  "targets": {
+    "accepted_max": 200,
+    "accepted_min": 110,
+    "families": 150,
+    "ideal_max": 180,
+    "ideal_min": 120,
+    "maximum_manual_cases": 4,
+    "minimum_weighted_autonomy_percent": 95.0
+  }
+}
