@@ -21,7 +21,6 @@ Attivare l'ambiente virtuale prima dell'installazione. Copiare `configs/generic_
 territori validate --input data/censimento.xlsx --config configs/comune.json --offline --json
 territori generate --input data/censimento.xlsx --config configs/comune.json --run-dir runs/esempio --mode automatic --offline --verify-determinism
 territori export --run runs/esempio --config configs/comune.json --cards-static-png --cards-jpg --cards-backs
-python scripts/export_print_pdf.py --cards runs/esempio/territory_cards_static_png --output stampa.pdf
 ```
 
 La modalità offline richiede le risorse locali indicate nella configurazione. Il piano prodotto richiede una verifica geografica e operativa prima della stampa.
@@ -29,3 +28,7 @@ La modalità offline richiede le risorse locali indicate nella configurazione. I
 ## Licenza
 
 MIT. Vedere [LICENSE](LICENSE).
+
+Per creare il PDF di stampa dalle schede JPEG
+
+    python scripts/export_print_pdf.py --cards runs/esempio/territory_cards_static_png --output stampa.pdf
