@@ -11,7 +11,7 @@ Obiettivo principale:
 
 La logica specifica di un censimento vive in un JSON esterno. Senza JSON il
 motore resta generale e usa regole conservative; con il file di configurazione
-comunale allegato applica eventuali correzioni dichiarate e verificabili.
+una configurazione esterna può fornire regole locali.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ from scipy.sparse.csgraph import connected_components, minimum_spanning_tree
 from sklearn.cluster import KMeans
 from sklearn.neighbors import NearestNeighbors, radius_neighbors_graph
 
-VERSION = "13.0.1-alpha"
+VERSION = "13.0.2-alpha"
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
@@ -56,7 +56,7 @@ class Settings:
     min_families: int = 120
     max_families: int = 180
     target_families: int = 150
-    city: str = "Milano"
+    city: str = ""
     country: str = "Italia"
     zone_mode: str = "soft"  # soft | strict | ignore
     zone_component_radius_m: float = 1000.0
@@ -277,7 +277,7 @@ def prepare_input(
     raw = pd.read_excel(input_path, sheet_name=sheet_name)
     raw = resolve_columns(raw).copy()
     raw["_source_row"] = np.arange(2, len(raw) + 2)
-    for optional in ("Via", "Civico", "Note"):
+    for optional in ("Via", "Civico", "Note", "Unità territoriale", "Indirizzo geocodifica"):
         if optional not in raw.columns:
             raw[optional] = ""
     raw["N. famiglie"] = pd.to_numeric(raw["N. famiglie"], errors="coerce")
@@ -299,16 +299,25 @@ def prepare_input(
     corrections: list[dict[str, Any]] = []
     corrected_streets: list[str] = []
     corrected_addresses: list[str] = []
+    geocoding_addresses: list[str] = []
+    normalized_units: list[str] = []
     for _, row in df.iterrows():
         original_street = display_text(row["Via"])
         original_address = display_text(row["Indirizzo completo"])
-        parsed_street, parsed_civic = split_address(original_address)
+        original_geocoding_address = display_text(row.get("Indirizzo geocodifica", "")) or original_address
+        unit = display_text(row.get("Unità territoriale", ""))
+        parsed_street, parsed_civic = split_address(original_geocoding_address)
         street_source = original_street or parsed_street
         corrected_street = config.street_aliases.get(norm(street_source), street_source)
         civic = civic_text(row["Civico"]) or parsed_civic
-        corrected_address = display_text(f"{corrected_street} {civic}")
+        corrected_geocoding_address = display_text(f"{corrected_street} {civic}")
+        corrected_address = display_text(
+            f"{corrected_geocoding_address} — {unit}" if unit else corrected_geocoding_address
+        )
         corrected_streets.append(corrected_street)
         corrected_addresses.append(corrected_address)
+        geocoding_addresses.append(corrected_geocoding_address)
+        normalized_units.append(unit)
         if norm(corrected_street) != norm(original_street) or norm(corrected_address) != norm(original_address):
             corrections.append({
                 "Riga Excel": int(row["_source_row"]),
@@ -316,10 +325,12 @@ def prepare_input(
                 "Via corretta": corrected_street,
                 "Indirizzo originale": original_address,
                 "Indirizzo corretto": corrected_address,
-                "Motivo": "Alias esplicito/configurazione V13" if norm(corrected_street) != norm(street_source) else "Ricostruzione coerente Via + Civico",
+                "Motivo": "Alias esplicito/configurazione V13" if norm(corrected_street) != norm(street_source) else "Ricostruzione coerente Via + Civico + unità territoriale",
             })
     df["Via"] = corrected_streets
     df["Indirizzo completo"] = corrected_addresses
+    df["Indirizzo geocodifica"] = geocoding_addresses
+    df["Unità territoriale"] = normalized_units
     df["Zona"] = df["Zona"].map(display_text)
     df["Portiere"] = df["Portiere"].map(display_text)
     df["Note"] = df["Note"].map(display_text)
@@ -331,6 +342,8 @@ def prepare_input(
         "Via": "first",
         "Civico": "first",
         "Indirizzo completo": "first",
+        "Indirizzo geocodifica": "first",
+        "Unità territoriale": "first",
         "Indirizzo originale": combine_unique,
         "Via originale": combine_unique,
         "N. famiglie": "sum",
@@ -407,14 +420,15 @@ def save_coordinate_cache(path: Path, df: pd.DataFrame) -> None:
             )"""
         )
         for _, row in df.iterrows():
-            key = f"{norm(row['Indirizzo completo'])}|{norm(row['Zona'])}"
+            geocoding_address = display_text(row.get("Indirizzo geocodifica", "")) or display_text(row["Indirizzo completo"])
+            key = f"{norm(geocoding_address)}|{norm(row['Zona'])}"
             connection.execute(
                 """INSERT INTO geocode_cache(cache_key, query_text, lat, lon, provider, ok, detail, updated_at)
                    VALUES(?,?,?,?,?,?,?,datetime('now'))
                    ON CONFLICT(cache_key) DO UPDATE SET query_text=excluded.query_text,
                    lat=excluded.lat, lon=excluded.lon, provider=excluded.provider,
                    ok=excluded.ok, detail=excluded.detail, updated_at=excluded.updated_at""",
-                (key, row["Indirizzo completo"], float(row["lat"]), float(row["lon"]),
+                (key, geocoding_address, float(row["lat"]), float(row["lon"]),
                  display_text(row.get("Geocodifica", "V13")), 1, display_text(row.get("Dettaglio geocodifica", ""))),
             )
     connection.close()
@@ -468,8 +482,9 @@ def assign_coordinates(
 
     has_input_coords = "lat" in result.columns and "lon" in result.columns
     for _, row in result.iterrows():
-        address = row["Indirizzo completo"]
-        manual = config.manual_coordinates.get(norm(address))
+        display_address = display_text(row["Indirizzo completo"])
+        address = display_text(row.get("Indirizzo geocodifica", "")) or display_address
+        manual = config.manual_coordinates.get(norm(address)) or config.manual_coordinates.get(norm(display_address))
         lat: float | None = None
         lon: float | None = None
         provider = ""
@@ -500,17 +515,17 @@ def assign_coordinates(
             lon_values.append(np.nan)
             providers.append("NON RISOLTO")
             details.append("")
-            audit.append({"Indirizzo": address, "Zona": row["Zona"], "Azione": "NON RISOLTO", "Lat": "", "Lon": "", "Provider": ""})
+            audit.append({"Indirizzo": display_address, "Indirizzo geocodifica": address, "Zona": row["Zona"], "Azione": "NON RISOLTO", "Lat": "", "Lon": "", "Provider": ""})
             continue
         if config.service_bbox:
             min_lat, max_lat, min_lon, max_lon = config.service_bbox
             if not (min_lat <= lat <= max_lat and min_lon <= lon <= max_lon):
-                warnings.append(f"Coordinate fuori area configurata: {address} -> {lat:.6f}, {lon:.6f}")
+                warnings.append(f"Coordinate fuori area configurata: {display_address} -> {lat:.6f}, {lon:.6f}")
         lat_values.append(lat)
         lon_values.append(lon)
         providers.append(provider)
         details.append(detail)
-        audit.append({"Indirizzo": address, "Zona": row["Zona"], "Azione": action, "Lat": lat, "Lon": lon, "Provider": provider})
+        audit.append({"Indirizzo": display_address, "Indirizzo geocodifica": address, "Zona": row["Zona"], "Azione": action, "Lat": lat, "Lon": lon, "Provider": provider})
 
     result["lat"] = lat_values
     result["lon"] = lon_values
@@ -615,6 +630,11 @@ def detect_suspicious_coordinates(df: pd.DataFrame, settings: Settings) -> list[
                 continue
             seen.add(key)
             row = df.iloc[row_index]
+            # Le coordinate manuali nel config sono decisioni esplicite già
+            # verificate dall'operatore. Possono essere geograficamente lontane
+            # dagli altri civici omonimi senza costituire un errore di geocoding.
+            if norm(row.get("Geocodifica", "")).startswith("config v13 verificato"):
+                continue
             alerts.append(
                 f"Possibile coordinata errata: {row['Indirizzo completo']} ({row['Zona']}) "
                 f"dista {distance / 1000:.2f} km dal civico più vicino della stessa via."
@@ -639,6 +659,14 @@ def detect_suspicious_coordinates(df: pd.DataFrame, settings: Settings) -> list[
             if label == largest_label or size > max(4, int(round(len(idx) * 0.08))):
                 continue
             positions = np.flatnonzero(labels == label)
+            island_rows = [df.iloc[int(idx[p])] for p in positions]
+            # Un'intera isola composta da coordinate manuali configurate è
+            # intenzionale/verificata e non deve bloccare la rigenerazione.
+            if island_rows and all(
+                norm(row.get("Geocodifica", "")).startswith("config v13 verificato")
+                for row in island_rows
+            ):
+                continue
             distances = nearest.kneighbors(local[positions], return_distance=True)[0][:, 0]
             gap = float(np.min(distances))
             if gap <= 2200.0:
@@ -998,14 +1026,71 @@ def merge_components(active: list[dict[str, Any]], items: list[dict[str, Any]], 
     return merged
 
 
+def _component_rule_candidates(
+    active: list[dict[str, Any]],
+    selected: list[dict[str, Any]],
+    selector: dict[str, Any],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Restituisce i candidati per una regola di fusione.
+
+    I profili storici V13 usavano il totale famiglie come identificatore
+    secondario della componente. Nei censimenti aggiornati quel totale può
+    cambiare anche quando la componente geografica è la stessa. Manteniamo
+    quindi la corrispondenza esatta come prima scelta e, solo se fallisce,
+    rilassiamo il totale conservando obbligatoriamente la zona.
+    """
+
+    exact = [
+        component
+        for component in active
+        if component not in selected and selector_match(component, selector)
+    ]
+    if exact:
+        return exact, False
+
+    zone = selector.get("zone")
+    total = selector.get("total")
+    if zone is None or total is None:
+        return [], False
+
+    zone_name = display_text(zone)
+    relaxed = [
+        component
+        for component in active
+        if component not in selected and zone_name in component["zones"]
+    ]
+    return relaxed, bool(relaxed)
+
+
 def apply_component_merges(active: list[dict[str, Any]], config: Config, settings: Settings, model: WalkingModel, xy: np.ndarray, audit: list[dict[str, Any]]) -> None:
     for rule in config.component_merges:
         selected: list[dict[str, Any]] = []
         for selector in rule.get("components", []):
-            matches = [component for component in active if component not in selected and selector_match(component, selector)]
+            matches, relaxed = _component_rule_candidates(active, selected, selector)
             if not matches:
                 raise RuntimeError(f"Regola component_merges non risolta: {selector}")
-            selected.append(min(matches, key=lambda component: component["id"]))
+            expected_total = selector.get("total")
+            if relaxed and expected_total is not None:
+                chosen = min(
+                    matches,
+                    key=lambda component: (
+                        abs(int(component["total"]) - int(expected_total)),
+                        component["id"],
+                    ),
+                )
+                message = (
+                    f"Regola component_merges adattata per {display_text(selector.get('zone'))}: "
+                    f"totale storico {int(expected_total)}, totale corrente {int(chosen['total'])}."
+                )
+                print(f"AVVISO V13: {message}")
+                audit.append({
+                    "Azione": "Adattamento regola component_merges",
+                    "Dettaglio": message,
+                    "Risultato": "Selezionata deterministicamente la componente della stessa zona con totale più vicino.",
+                })
+            else:
+                chosen = min(matches, key=lambda component: component["id"])
+            selected.append(chosen)
         if selected:
             merge_components(active, selected, display_text(rule.get("label", " + ".join(sorted(set().union(*(c['zones'] for c in selected)))))), audit)
 
@@ -1647,7 +1732,7 @@ def apply_forced_address_attachments(
     """Apply municipality-configured attachments after automatic refinement.
 
     This is intentionally configuration-driven: the generic engine contains no
-    municipality-specific address. A rule may select one or more addresses and attach them
+    configured address. A rule may select one or more addresses and attach them
     to the nearest existing territory, optionally preferring the same street.
     The rule is applied after the adaptive refiner so an automatically-created
     singleton special territory can be removed without being recreated in the
@@ -2613,7 +2698,7 @@ def prepare_territory_rows(group: list[int], df: pd.DataFrame, model: WalkingMod
     order, _ = route_order(group, model)
     data = df.loc[order].copy()
     data.insert(0, "Ordine", np.arange(1, len(data) + 1))
-    columns = ["Ordine", "Zona", "Via", "Civico", "Indirizzo completo", "N. famiglie", "Portiere", "Note", "lat", "lon", "Geocodifica"]
+    columns = ["Ordine", "Zona", "Via", "Civico", "Indirizzo completo", "Unità territoriale", "Indirizzo geocodifica", "N. famiglie", "Portiere", "Note", "lat", "lon", "Geocodifica"]
     return data[[column for column in columns if column in data.columns]]
 
 
@@ -2952,6 +3037,137 @@ def write_log(result: GenerationResult, summary: pd.DataFrame, log_path: Path, i
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+
+def _territory_capacity_ok(group: Sequence[int], label: str, weights: np.ndarray) -> bool:
+    total = int(weights[list(group)].sum())
+    return (label.startswith("Territorio speciale:") or
+            (len(group) == 1 and total > 200) or 110 <= total <= 200)
+
+
+def repair_small_satellite_groups(
+    groups: list[list[int]],
+    blocks: list[str],
+    df: pd.DataFrame,
+    model: WalkingModel,
+    planning_audit: list[dict[str, Any]],
+    warnings: list[str],
+) -> None:
+    """Conservative capacity repair: no special groups or geometry bypassed.
+
+    Satellites left after partitioning can carry very few families. Try attaching
+    them only to an already-valid ordinary group if the entire resulting group
+    remains valid under the same relaxed capacity AND walking-distance checks
+    used by verify_result. No address is dropped, split, or duplicated.
+    """
+    weights = df["N. famiglie"].to_numpy(int)
+    xy = df[["_x", "_y"]].to_numpy(float)
+    while True:
+        candidates: list[tuple[tuple[Any, ...], int, int, int]] = []
+        for source, group in enumerate(groups):
+            total = int(weights[group].sum())
+            if not 0 < total < 110 or blocks[source].startswith("Territorio speciale:"):
+                continue
+            for target, recipient in enumerate(groups):
+                if source == target or blocks[target].startswith("Territorio speciale:"):
+                    continue
+                if not _territory_capacity_ok(recipient, blocks[target], weights):
+                    continue
+                joint = list(recipient) + list(group)
+                if not refinement_group_valid(joint, target, set(), weights, xy, model, 110, 200):
+                    continue
+                walk = model.distances_m[np.ix_(group, recipient)]
+                min_walk = float(np.min(walk))
+                if not math.isfinite(min_walk):
+                    continue
+                same_zone = bool(set(df.loc[group, "Zona"]) & set(df.loc[recipient, "Zona"]))
+                same_street = bool(set(df.loc[group, "Via"].map(norm)) & set(df.loc[recipient, "Via"].map(norm)))
+                # Prefer nearby, same-zone recipients but never override viability.
+                rank = (0 if same_street else 1,
+                        0 if same_zone else 1,
+                        round(min_walk, 3), abs(int(weights[joint].sum()) - 150),
+                        source, target)
+                candidates.append((rank, source, target, total))
+        if not candidates:
+            break
+        _, source, target, moved_total = min(candidates, key=lambda x: x[0])
+        moved = list(groups[source])
+        addresses = [display_text(x) for x in df.loc[moved, "Indirizzo completo"]]
+        final_total = int(weights[groups[target]].sum()) + moved_total
+        groups[target].extend(moved)
+        warnings.append(
+            f"RECUPERO SOTTOSOGLIA: {moved_total} famiglie ({'; '.join(addresses)}) "
+            f"aggregate al gruppo {target + 1} con totale {final_total}; controllare la cartina."
+        )
+        planning_audit.append({
+            "Azione": "Recupero satellite sottosoglia (vincoli pedonali rispettati)",
+            "Dettaglio": "; ".join(addresses),
+            "Risultato": f"da gruppo provvisorio {source + 1} a {target + 1}; totale destinatario {final_total}",
+        })
+        del groups[source]
+        del blocks[source]
+
+
+def save_capacity_diagnostics(
+    result: GenerationResult, log_path: Path
+) -> Path | None:
+    """Write address-level diagnostics before the capacity check can raise."""
+    weights = result.data["N. famiglie"].to_numpy(int)
+    xy = result.data[["_x", "_y"]].to_numpy(float)
+    problem_groups: list[dict[str, Any]] = []
+    for i, group in enumerate(result.groups):
+        label = result.group_blocks[i]
+        if _territory_capacity_ok(group, label, weights):
+            continue
+        neighbors: list[dict[str, Any]] = []
+        for j, target in enumerate(result.groups):
+            if j == i or not target:
+                continue
+            distances = np.linalg.norm(xy[np.asarray(group)][:, None, :] - xy[np.asarray(target)][None, :, :], axis=2)
+            nearest = float(np.min(distances))
+            if nearest > 4500:
+                continue
+            total = int(weights[target].sum())
+            combination = list(group) + list(target)
+            neighbors.append({
+                "territorio": j + 1,
+                "etichetta": result.group_blocks[j],
+                "famiglie": total,
+                "distanza_aria_minima_m": round(nearest, 1),
+                "totale_unione": total + int(weights[group].sum()),
+                "unione_pedonale_valida": refinement_group_valid(
+                    combination, j, set(), weights, xy, result.model, 110, 200
+                ),
+            })
+        neighbors.sort(key=lambda item: item["distanza_aria_minima_m"])
+        problem_groups.append({
+            "territorio": i + 1,
+            "famiglie": int(weights[group].sum()),
+            "etichetta": label,
+            "indirizzi": [{
+                "riga_interna": int(row),
+                "indirizzo": display_text(result.data.loc[row, "Indirizzo completo"]),
+                "zona": display_text(result.data.loc[row, "Zona"]),
+                "famiglie": int(weights[row]),
+            } for row in group],
+            "destinatari_vicini": neighbors[:8],
+        })
+    if not problem_groups:
+        return None
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path = log_path.parent / "DIAGNOSI_TERRITORI_SOTTOSOGLIA.json"
+    report_path.write_text(json.dumps({
+        "stato": "GENERAZIONE_BLOCCATA_DA_VERIFICARE",
+        "nota": "Il controllo finale NON e' stato disattivato; questi gruppi non sono validi per la stampa.",
+        "territori_sottosoglia": problem_groups,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    for item in problem_groups:
+        print(f"DIAGNOSI TERRITORIO {item['territorio']}: {item['famiglie']} famiglie, {item['etichetta']}", flush=True)
+        for address in item["indirizzi"]:
+            print(f"  - {address['indirizzo']} ({address['famiglie']} famiglie; {address['zona']})", flush=True)
+    print(f"Diagnosi salvata in: {report_path}", flush=True)
+    return report_path
+
+
 def verify_result(result: GenerationResult, settings: Settings) -> None:
     weights = result.data["N. famiglie"].to_numpy(int)
     xy = result.data[["_x", "_y"]].to_numpy(float)
@@ -3065,6 +3281,10 @@ def run(args: argparse.Namespace) -> GenerationResult:
         data, config, settings, Path(args.seed_cache).resolve() if args.seed_cache else None
     )
     warnings.extend(geocode_warnings)
+    # Persistenza anticipata: la geocodifica è un artefatto costoso e deve
+    # sopravvivere anche a errori successivi di pianificazione o configurazione.
+    # In questo modo un rilancio non ripete centinaia di chiamate ai provider.
+    save_coordinate_cache(Path(args.cache).resolve(), data)
     xy, _ = projected_xy(data["lat"].to_numpy(float), data["lon"].to_numpy(float))
     data["_x"] = xy[:, 0]
     data["_y"] = xy[:, 1]
@@ -3083,7 +3303,10 @@ def run(args: argparse.Namespace) -> GenerationResult:
     )
     groups, blocks, planning_audit, planning_warnings = plan_and_partition(data, config, settings, model)
     warnings.extend(planning_warnings)
+    # Recupero conservativo dei satelliti: nessuna soglia o limite pedonale allentato.
+    repair_small_satellite_groups(groups, blocks, data, model, planning_audit, warnings)
     result = GenerationResult(data, groups, blocks, model, corrections, duplicate_audit, geocode_audit, planning_audit, warnings, stats)
+    save_capacity_diagnostics(result, Path(args.log).resolve())
     verify_result(result, settings)
     save_coordinate_cache(Path(args.cache).resolve(), data)
     output_path = Path(args.output).resolve()
@@ -3097,8 +3320,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generatore territori pedonali V13 con rifinitura ricorsiva topologica.")
     parser.add_argument("input", help="File Excel sorgente")
     parser.add_argument("--sheet", default="Master indirizzi")
-    parser.add_argument("--config", default=str(SCRIPT_DIR / "config_missaglia_v13.json") if (SCRIPT_DIR / "config_missaglia_v13.json").exists() else "")
-    parser.add_argument("--graph", default=str(SCRIPT_DIR / "rete_pedonale_missaglia_v13.graphml"))
+    parser.add_argument("--config", default=str(SCRIPT_DIR / "config_legacy_v13.json") if (SCRIPT_DIR / "config_legacy_v13.json").exists() else "")
+    parser.add_argument("--graph", default=str(SCRIPT_DIR / "rete_pedonale_legacy_v13.graphml"))
     parser.add_argument("--seed-cache", default=str(SCRIPT_DIR / "geocodifica_cache_v13.sqlite") if (SCRIPT_DIR / "geocodifica_cache_v13.sqlite").exists() else "")
     parser.add_argument("--cache", default=str(SCRIPT_DIR / "geocodifica_cache_v13.sqlite"))
     parser.add_argument("--walking-cache", default=str(SCRIPT_DIR / "distanze_pedonali_v13.npz"))
@@ -3109,7 +3332,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-families", type=int, default=180)
     parser.add_argument("--target-families", type=int, default=150)
     parser.add_argument("--zone-mode", choices=["soft", "strict", "ignore"], default="soft")
-    parser.add_argument("--city", default="Milano")
+    parser.add_argument("--city", default="")
     parser.add_argument("--country", default="Italia")
     parser.add_argument("--tomtom-key", default="")
     parser.add_argument("--nominatim-email", default="")
