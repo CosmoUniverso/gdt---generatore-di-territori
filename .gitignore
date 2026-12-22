@@ -1,50 +1,28 @@
-# Python
 __pycache__/
 *.py[cod]
-*.egg-info/
-.pytest_cache/
-.coverage
-htmlcov/
-build/
-dist/
 .venv/
-venv/
-
-# IDE / OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
-
-# Secrets
+.pytest_cache/
+.hypothesis/
+*.egg-info/
 .env
 .env.*
 *.pem
 *.key
 *credentials*.json
-*secret*.json
-
-# Private and generated data
-/data/
-/private_data/
-/private_outputs/
-/runs/
-/run_*/
 *.xlsx
 *.xls
-*.sqlite
-*.sqlite3
+*.pdf
+*.sqlite*
 *.db
 *.graphml
 *.npz
-*.parquet
 *.geojson
 *.html
 *.png
 *.jpg
-*.jpeg
 *.zip
-
-# Local municipality configurations
-configs/*.json
-!configs/generic_v16.example.json
+*.log
+data/
+runs/
+private_assets/
+release_inputs/

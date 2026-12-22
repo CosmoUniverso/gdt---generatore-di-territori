@@ -179,8 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     territories_xlsx = args.territories_xlsx.resolve()
     files = {
         "census": data_dir / "Censimento_corretto_v13.xlsx",
-        "config": data_dir / "config_missaglia_v13.json",
-        "graph": data_dir / "rete_pedonale_missaglia_v13.graphml",
+        "config": data_dir / "config_legacy_v13.json",
+        "graph": data_dir / "rete_pedonale_legacy_v13.graphml",
         "geocoding_cache": data_dir / "geocodifica_cache_v13.sqlite",
         "walking_cache": data_dir / "distanze_pedonali_v13.npz",
         "territories_xlsx": territories_xlsx,

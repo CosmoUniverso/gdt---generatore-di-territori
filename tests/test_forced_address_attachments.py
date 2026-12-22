@@ -9,9 +9,9 @@ from territori.runtime.legacy_engine import Config, apply_forced_address_attachm
 def test_forced_attachment_removes_singleton_and_uses_nearest_territory() -> None:
     df = pd.DataFrame(
         {
-            "Via": ["Via Esempio", "Via Esempio", "Via Secondaria"],
+            "Via": ["Via Alfa", "Via Alfa", "Via Beta"],
             "Civico": ["28", "50", "1"],
-            "Indirizzo completo": ["Via Esempio 28", "Via Esempio 50", "Via Secondaria 1"],
+            "Indirizzo completo": ["Via Alfa 28", "Via Alfa 50", "Via Beta 1"],
             "N. famiglie": [1, 125, 130],
         }
     )
@@ -24,7 +24,7 @@ def test_forced_attachment_removes_singleton_and_uses_nearest_territory() -> Non
     config = Config(
         forced_address_attachments=[
             {
-                "addresses": ["Via Esempio 28"],
+                "addresses": ["Via Alfa 28"],
                 "strategy": "nearest_territory",
                 "prefer_same_street": True,
                 "exclude_special_targets": True,
@@ -51,6 +51,6 @@ def test_forced_attachment_removes_singleton_and_uses_nearest_territory() -> Non
     assert 2 not in special_groups
     assert 2 not in labels
     assert 0 in special_groups
-    assert result[0]["nearest_address"] == "Via Esempio 50"
+    assert result[0]["nearest_address"] == "Via Alfa 50"
     assert result[0]["distance_m"] == 915.0
     assert audit[0]["Azione"] == "Allegato geografico configurato"

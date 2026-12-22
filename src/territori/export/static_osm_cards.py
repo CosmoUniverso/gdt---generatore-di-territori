@@ -7,6 +7,7 @@ import os
 import re
 import urllib.request
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -19,28 +20,83 @@ CARD_WIDTH = 1024
 CARD_HEIGHT = 720
 MIN_ZOOM = 13
 MAX_ZOOM = 19
-SINGLE_POINT_ZOOM = 17
-FIT_WIDTH_RATIO = 0.88
-FIT_HEIGHT_RATIO = 0.84
-DEFAULT_USER_AGENT = "GeneratoreDiTerritori/16.0.0rc11 clean-static-osm-cards"
-MARKER_FILL = (21, 101, 192)
-MARKER_OUTLINE = (255, 255, 255)
-TEXT_DARK = (28, 35, 48)
+SINGLE_POINT_ZOOM = 18
+FIT_WIDTH_RATIO = 0.94
+FIT_HEIGHT_RATIO = 0.90
+DEFAULT_USER_AGENT = "GeneratoreDiTerritori/16.0.0rc12 table-front-map-back"
+
+BLUE_HEADER = (73, 104, 171)
+TEXT_DARK = (35, 35, 35)
 TEXT_MUTED = (88, 99, 116)
-PANEL_FILL = (255, 255, 255)
-PANEL_OUTLINE = (214, 220, 229)
+BORDER = (175, 175, 175)
+WHITE = (255, 255, 255)
+MAP_MARKER_FILL = (225, 74, 62)
+MAP_MARKER_OUTLINE = (255, 255, 255)
+RED_BAR = (200, 36, 36)
 
 
 class TileFetchError(RuntimeError):
-    """Raised when OpenStreetMap raster tiles cannot be downloaded."""
+    pass
+
+
+def _json_js_constant(text: str, constant: str) -> Any | None:
+    # JSONDecoder.raw_decode si arresta correttamente al termine dell'array/oggetto,
+    # senza dipendere da `];` / `};` eventualmente presenti nelle stringhe.
+    match = re.search(r"\bconst\s+" + re.escape(constant) + r"\s*=\s*", text)
+    if not match:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text, match.end())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON mappa non valido nella costante {constant}: {exc}") from exc
+    return value
+
+
+def _street_of_address(address: str) -> str:
+    # Togli il suffisso scale, poi solo il civico finale (non numeri nel nome
+    # della strada: per esempio, 'Piazza 24 Maggio 7').
+    base = re.split(r"\s+[—–]\s+", address, maxsplit=1)[0].strip()
+    match = re.match(r"^(.*?)\s+\d+[a-zA-Z]?(?:[/.-]\w+)*$", base)
+    return match.group(1) if match else base
 
 
 def read_map_payload(html_path: Path) -> dict[str, Any]:
     text = html_path.read_text(encoding="utf-8")
-    match = re.search(r"const payload=(\{.*?\});\s*const map=", text, re.S)
-    if not match:
-        raise ValueError(f"Payload mappa non trovato in {html_path}")
-    return json.loads(match.group(1))
+    # RC11/RC12 produceva `const payload={points:[...]}`.
+    payload = _json_js_constant(text, "payload")
+    if isinstance(payload, dict) and isinstance(payload.get("points"), list):
+        return payload
+
+    # Il motore V13, usato dalla RC15 Post1, produce invece
+    # `const data=[{territory: ..., points: [...]}, ...]`.
+    records = _json_js_constant(text, "data")
+    if not isinstance(records, list) or not records:
+        raise ValueError(
+            f"Payload mappa non trovato in {html_path}: "
+            "attesi 'const payload' oppure 'const data'"
+        )
+    points: list[dict[str, Any]] = []
+    territories: set[int] = set()
+    for entry in records:
+        if not isinstance(entry, dict) or not isinstance(entry.get("points"), list):
+            raise ValueError("Formato data V13 non valido: territorio senza points")
+        number = int(entry["territory"])
+        if number in territories:
+            raise ValueError(f"Territorio {number} ripetuto nella mappa")
+        territories.add(number)
+        for original in entry["points"]:
+            if not isinstance(original, dict):
+                raise ValueError(f"Punto non valido nel territorio {number}")
+            point = dict(original)
+            point["territory"] = number
+            point.setdefault("street", _street_of_address(str(point.get("address", ""))))
+            for field in ("lat", "lon", "families", "address"):
+                if field not in point or point[field] is None:
+                    raise ValueError(f"Territorio {number}: punto senza {field}")
+            points.append(point)
+    if not points:
+        raise ValueError("Nessun civico nel payload V13")
+    return {"points": points, "areas": [], "specialGroups": [], "source": "V13_data"}
 
 
 def _focus_points(payload: dict[str, Any], territory: int) -> list[dict[str, Any]]:
@@ -67,28 +123,19 @@ def _latlon_to_world(lat: float, lon: float, zoom: int) -> tuple[float, float]:
 
 
 def _choose_zoom(points: list[dict[str, Any]]) -> int:
-    """Fit all addresses tightly while retaining useful nearby-road context.
-
-    Single-address territories are deliberately capped at z17. At z18-z19 the
-    image often contains only a building footprint and no readable road name.
-    Multi-address territories use more of the canvas than RC10, which removes
-    the excessive empty context visible in elongated or compact territories.
-    """
-
     if len(points) == 1:
         return SINGLE_POINT_ZOOM
-
     lats = [float(p["lat"]) for p in points]
     lons = [float(p["lon"]) for p in points]
     min_lat, max_lat = min(lats), max(lats)
     min_lon, max_lon = min(lons), max(lons)
-    upper_zoom = 18 if len(points) == 2 else MAX_ZOOM
+    upper_zoom = 18 if len(points) <= 2 else MAX_ZOOM
     for zoom in range(upper_zoom, MIN_ZOOM - 1, -1):
         x1, y1 = _latlon_to_world(min_lat, min_lon, zoom)
         x2, y2 = _latlon_to_world(max_lat, max_lon, zoom)
         span_x = abs(x2 - x1)
         span_y = abs(y2 - y1)
-        if span_x <= CARD_WIDTH * FIT_WIDTH_RATIO and span_y <= CARD_HEIGHT * FIT_HEIGHT_RATIO:
+        if span_x <= CARD_WIDTH * FIT_WIDTH_RATIO and span_y <= (CARD_HEIGHT - 64) * FIT_HEIGHT_RATIO:
             return zoom
     return MIN_ZOOM
 
@@ -99,25 +146,27 @@ def _viewport(points: list[dict[str, Any]], zoom: int) -> tuple[float, float, fl
     max_x = max(x for x, _ in world)
     min_y = min(y for _, y in world)
     max_y = max(y for _, y in world)
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    min_pad_x = 80 if len(points) > 1 else 110
+    min_pad_y = 80 if len(points) > 1 else 110
+    # Use tighter bounds than RC11 while keeping nearby streets readable.
+    half_width = max(CARD_WIDTH / 2, span_x / 2 + min_pad_x)
+    half_height = max((CARD_HEIGHT - 64) / 2, span_y / 2 + min_pad_y)
     center_x = (min_x + max_x) / 2
     center_y = (min_y + max_y) / 2
-    left = center_x - CARD_WIDTH / 2
-    top = center_y - CARD_HEIGHT / 2
-    return left, top, left + CARD_WIDTH, top + CARD_HEIGHT
+    left = center_x - half_width
+    top = center_y - half_height
+    right = center_x + half_width
+    bottom = center_y + half_height
+    return left, top, right, bottom
 
 
 def _tile_cache_path(tile_cache_dir: Path, z: int, x: int, y: int) -> Path:
     return tile_cache_dir / str(z) / str(x) / f"{y}.png"
 
 
-def _fetch_tile(
-    tile_cache_dir: Path,
-    z: int,
-    x: int,
-    y: int,
-    *,
-    user_agent: str = DEFAULT_USER_AGENT,
-) -> Image.Image:
+def _fetch_tile(tile_cache_dir: Path, z: int, x: int, y: int, *, user_agent: str = DEFAULT_USER_AGENT) -> Image.Image:
     max_index = 2**z
     if x < 0 or y < 0 or x >= max_index or y >= max_index:
         return Image.new("RGB", (TILE_SIZE, TILE_SIZE), (242, 242, 242))
@@ -130,7 +179,7 @@ def _fetch_tile(
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             data = response.read()
-    except Exception as exc:  # pragma: no cover - network dependent
+    except Exception as exc:  # pragma: no cover
         raise TileFetchError(f"Impossibile scaricare tile OSM {z}/{x}/{y}: {exc}") from exc
     tile_path.write_bytes(data)
     return Image.open(io.BytesIO(data)).convert("RGB")
@@ -140,26 +189,18 @@ def _font_candidates(*, bold: bool) -> list[Path]:
     windows = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     candidates: list[Path] = []
     if bold:
-        candidates.extend(
-            [
-                windows / "segoeuib.ttf",
-                windows / "arialbd.ttf",
-                Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
-                Path("/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf"),
-                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-                Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"),
-            ]
-        )
-    candidates.extend(
-        [
-            windows / "segoeui.ttf",
-            windows / "arial.ttf",
-            Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
-            Path("/System/Library/Fonts/SFNS.ttf"),
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
-        ]
-    )
+        candidates.extend([
+            windows / "arialbd.ttf",
+            windows / "segoeuib.ttf",
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"),
+        ])
+    candidates.extend([
+        windows / "arial.ttf",
+        windows / "segoeui.ttf",
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+    ])
     return candidates
 
 
@@ -168,6 +209,16 @@ def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | Ima
         if candidate.is_file():
             return ImageFont.truetype(str(candidate), size)
     return ImageFont.load_default()
+
+
+def _fit_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> str:
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    ellipsis = "…"
+    candidate = text
+    while candidate and draw.textlength(candidate + ellipsis, font=font) > max_width:
+        candidate = candidate[:-1]
+    return (candidate.rstrip() + ellipsis) if candidate else ellipsis
 
 
 def _text_box(
@@ -181,12 +232,7 @@ def _text_box(
     padding_y: int = 5,
 ) -> tuple[int, int, int, int]:
     raw = draw.textbbox(xy, text, font=font, anchor=anchor, stroke_width=0)
-    return (
-        int(raw[0] - padding_x),
-        int(raw[1] - padding_y),
-        int(raw[2] + padding_x),
-        int(raw[3] + padding_y),
-    )
+    return (int(raw[0] - padding_x), int(raw[1] - padding_y), int(raw[2] + padding_x), int(raw[3] + padding_y))
 
 
 def _intersects(box: tuple[int, int, int, int], occupied: Iterable[tuple[int, int, int, int]]) -> bool:
@@ -199,185 +245,251 @@ def _intersects(box: tuple[int, int, int, int], occupied: Iterable[tuple[int, in
     return False
 
 
-def _draw_panel(
-    draw: ImageDraw.ImageDraw,
-    box: tuple[int, int, int, int],
-    *,
-    radius: int = 10,
-) -> None:
-    draw.rounded_rectangle(box, radius=radius, fill=PANEL_FILL, outline=PANEL_OUTLINE, width=1)
+def _normalize_yesno(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    lowered = text.casefold()
+    if lowered in {"sì", "si", "yes", "y", "true"}:
+        return "Si"
+    if lowered in {"no", "n", "false"}:
+        return "No"
+    return text
 
 
-def _street_positions(points: list[dict[str, Any]], zoom: int, left: float, top: float) -> dict[str, tuple[float, float]]:
-    grouped: dict[str, list[tuple[float, float]]] = defaultdict(list)
+def _civic_only(address: str, street: str) -> str:
+    address = (address or "").strip()
+    street = (street or "").strip()
+    if street and address.casefold().startswith(street.casefold()):
+        civic = address[len(street):].strip(" ,-")
+        if civic:
+            return civic
+    parts = address.split()
+    return parts[-1] if parts else address
+
+
+@lru_cache(maxsize=2)
+def _cached_readonly_workbook(path: str):
+    # L'Excel V16 contiene 212 fogli territoriali: aprirlo per ogni scheda
+    # rallenta in modo significativo la stampa. Una sola apertura per run.
+    from openpyxl import load_workbook
+    return load_workbook(path, read_only=True, data_only=True)
+
+
+def _territory_rows_from_workbook(workbook_path: Path | None, territory: int, fallback_points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if workbook_path and workbook_path.is_file():
+        wb = _cached_readonly_workbook(str(workbook_path.resolve()))
+        sheet_name = f"Territorio {territory:03d}"
+        if sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            headers = [str(v or "").strip() for v in next(ws.iter_rows(min_row=1, max_row=1, values_only=True))]
+            index = {name: i for i, name in enumerate(headers)}
+            rows = []
+            for row in ws.iter_rows(min_row=2, values_only=True):
+                if not row or len(row) <= index.get("Ordine", 0) or row[index.get("Ordine", 0)] is None:
+                    continue
+                address = str(row[index.get("Indirizzo completo", 4)] or "").strip()
+                families = int(row[index.get("N. famiglie", 5)] or 0)
+                portiere = _normalize_yesno(row[index.get("Portiere", 6)] if index.get("Portiere", 6) < len(row) else "")
+                rows.append({
+                    "address": address,
+                    "families": families,
+                    "portiere": portiere,
+                    "citofoni": "",
+                })
+            if rows:
+                return rows
+    return [
+        {
+            "address": str(point.get("address") or "").strip(),
+            "families": int(point.get("families", 0) or 0),
+            "portiere": _normalize_yesno(point.get("portiere")),
+            "citofoni": "",
+        }
+        for point in fallback_points
+    ]
+
+
+def _render_front_table(rows: list[dict[str, Any]], territory: int, congregation_name: str) -> Image.Image:
+    canvas = Image.new("RGB", (CARD_WIDTH, CARD_HEIGHT), (243, 243, 243))
+    draw = ImageDraw.Draw(canvas)
+
+    title_font = _load_font(34, bold=True)
+    subtitle_font = _load_font(22, bold=True)
+    header_font = _load_font(19, bold=True)
+
+    n = len(rows)
+    if n <= 12:
+        row_font_size, row_height = 18, 33
+    elif n <= 18:
+        row_font_size, row_height = 16, 28
+    elif n <= 24:
+        row_font_size, row_height = 14, 24
+    else:
+        row_font_size, row_height = 13, 20
+    row_font = _load_font(row_font_size)
+    row_bold = _load_font(row_font_size, bold=True)
+    small_font = _load_font(max(11, row_font_size - 1))
+
+    draw.text((CARD_WIDTH / 2, 52), f"Congregazione {congregation_name}", font=title_font, fill=TEXT_DARK, anchor="mm")
+    draw.text((CARD_WIDTH / 2, 92), f"Territorio N.{territory}", font=subtitle_font, fill=TEXT_DARK, anchor="mm")
+
+    # I territori con più di 21 civici non possono essere stampati in una
+    # singola tabella verticale: 22 o più righe rischiano di uscire dal bordo.
+    # Per mantenere tutti i civici nella stessa scheda, usa due tabelle affiancate.
+    if n > 21:
+        import math as _math
+        mid = _math.ceil(n / 2)
+        groups = (rows[:mid], rows[mid:])
+        table_top, header_h, table_width, gap, row_h = 145, 50, 418, 20, 22
+        header_small = _load_font(14, bold=True)
+        font_small = _load_font(13)
+        font_fam = _load_font(13, bold=True)
+        for group_index, group in enumerate(groups):
+            left = 84 + group_index * (table_width + gap)
+            right = left + table_width
+            split1 = left + 257
+            split2 = left + 335
+            bottom = table_top + header_h + row_h * len(group)
+            draw.rectangle((left, table_top, right, table_top + header_h), fill=BLUE_HEADER)
+            draw.rectangle((left, table_top, right, bottom), outline=BORDER, width=1)
+            for x in (split1, split2):
+                draw.line((x, table_top, x, bottom), fill=(79, 94, 128), width=1)
+            draw.line((left, table_top + header_h, right, table_top + header_h), fill=BORDER, width=1)
+            draw.text((left + 8, table_top + header_h / 2), "INDIRIZZO", font=header_small, fill=WHITE, anchor="lm")
+            draw.text(((split1 + split2) / 2, table_top + header_h / 2), "FAM.", font=header_small, fill=WHITE, anchor="mm")
+            draw.text(((split2 + right) / 2, table_top + header_h / 2), "PORT.", font=header_small, fill=WHITE, anchor="mm")
+            y = table_top + header_h
+            for record in group:
+                draw.line((left, y + row_h, right, y + row_h), fill=BORDER, width=1)
+                address = _fit_text(draw, str(record["address"]), font_small, 241)
+                draw.text((left + 8, y + row_h / 2), address, font=font_small, fill=TEXT_DARK, anchor="lm")
+                draw.text(((split1 + split2) / 2, y + row_h / 2), str(int(record["families"])), font=font_fam, fill=TEXT_DARK, anchor="mm")
+                draw.text(((split2 + right) / 2, y + row_h / 2), _normalize_yesno(record.get("portiere")), font=font_small, fill=TEXT_DARK, anchor="mm")
+                y += row_h
+        return canvas
+
+    table_left = 84
+    table_top = 145
+    table_width = CARD_WIDTH - 168
+    header_h = 58
+    body_h = max(row_height * n, 42)
+    table_bottom = table_top + header_h + body_h
+
+    # Requested style: remove CITOFONI and remove Totale.
+    w_addr = int(table_width * 0.52)
+    w_fam = int(table_width * 0.20)
+    w_port = table_width - w_addr - w_fam
+    x1 = table_left + w_addr
+    x2 = x1 + w_fam
+
+    draw.rectangle((table_left, table_top, table_left + table_width, table_top + header_h), fill=BLUE_HEADER)
+    draw.rectangle((table_left, table_top, table_left + table_width, table_bottom), outline=BORDER, width=1)
+    for x in (x1, x2):
+        draw.line((x, table_top, x, table_bottom), fill=(79, 94, 128), width=1)
+    draw.line((table_left, table_top + header_h, table_left + table_width, table_top + header_h), fill=BORDER, width=1)
+
+    headers = [
+        (table_left + 26, "INDIRIZZO", "la"),
+        (x1 + w_fam / 2, "FAMIGLIE", "ma"),
+        (x2 + w_port / 2, "PORTIERE", "ma"),
+    ]
+    for x, label, anchor in headers:
+        draw.text((x, table_top + header_h / 2), label, font=header_font, fill=WHITE, anchor=anchor)
+
+    y = table_top + header_h
+    for row in rows:
+        next_y = y + row_height
+        draw.line((table_left, next_y, table_left + table_width, next_y), fill=BORDER, width=1)
+        address = _fit_text(draw, str(row["address"]), row_font, w_addr - 28)
+        fam = str(int(row["families"]))
+        port = _normalize_yesno(row.get("portiere"))
+        draw.text((table_left + 26, y + row_height / 2), address, font=row_font, fill=TEXT_DARK, anchor="lm")
+        draw.text((x1 + w_fam / 2, y + row_height / 2), fam, font=row_bold, fill=TEXT_DARK, anchor="mm")
+        draw.text((x2 + w_port / 2, y + row_height / 2), port, font=small_font if row_font_size <= 13 else row_font, fill=TEXT_DARK, anchor="mm")
+        y = next_y
+    return canvas
+
+
+def _point_layout(points: list[dict[str, Any]], zoom: int, left: float, top: float) -> list[tuple[dict[str, Any], float, float]]:
+    grouped: dict[tuple[float, float], list[dict[str, Any]]] = defaultdict(list)
+    for p in points:
+        grouped[(float(p["lat"]), float(p["lon"]))].append(p)
+    result: list[tuple[dict[str, Any], float, float]] = []
+    for (lat, lon), group in grouped.items():
+        wx, wy = _latlon_to_world(lat, lon, zoom)
+        base_x = wx - left
+        base_y = wy - top
+        if len(group) == 1:
+            result.append((group[0], base_x, base_y))
+            continue
+        spacing = 16
+        start = -((len(group) - 1) * spacing) / 2
+        for idx, point in enumerate(group):
+            result.append((point, base_x + start + idx * spacing, base_y))
+    return result
+
+
+def _draw_map_header(draw: ImageDraw.ImageDraw, territory: int, points: list[dict[str, Any]]) -> None:
+    draw.rectangle((0, 0, CARD_WIDTH, 64), fill=RED_BAR)
+    title_font = _load_font(18, bold=True)
+    subtitle_font = _load_font(14)
+    streets: list[str] = []
+    seen: set[str] = set()
     for point in points:
         street = str(point.get("street") or "").strip()
-        if not street:
-            continue
-        x, y = _latlon_to_world(float(point["lat"]), float(point["lon"]), zoom)
-        grouped[street].append((x - left, y - top))
-    output: dict[str, tuple[float, float]] = {}
-    for street, positions in grouped.items():
-        ordered_x = sorted(position[0] for position in positions)
-        ordered_y = sorted(position[1] for position in positions)
-        middle = len(positions) // 2
-        if len(positions) % 2:
-            output[street] = (ordered_x[middle], ordered_y[middle])
-        else:
-            output[street] = (
-                (ordered_x[middle - 1] + ordered_x[middle]) / 2,
-                (ordered_y[middle - 1] + ordered_y[middle]) / 2,
-            )
-    return output
+        if street and street not in seen:
+            seen.add(street)
+            streets.append(street)
+    subtitle = " · ".join(streets) if streets else "Indirizzi del territorio"
+    subtitle = subtitle[:120]
+    draw.text((CARD_WIDTH / 2, 22), f"Territorio N° {territory}", font=title_font, fill=WHITE, anchor="mm")
+    draw.text((CARD_WIDTH / 2, 49), subtitle, font=subtitle_font, fill=WHITE, anchor="mm")
 
 
-def _draw_clean_overlay(
+def _draw_map_overlay(
     canvas: Image.Image,
     points: list[dict[str, Any]],
     territory: int,
     zoom: int,
     left: float,
     top: float,
+    *,
+    show_header: bool,
+    show_markers: bool,
 ) -> None:
     draw = ImageDraw.Draw(canvas)
-    occupied: list[tuple[int, int, int, int]] = []
-
-    title_font = _load_font(22, bold=True)
-    meta_font = _load_font(14)
-    title = f"Territorio {territory}"
-    families = sum(int(point.get("families", 0)) for point in points)
-    meta = f"{len(points)} indirizzi · {families} famiglie"
-    title_box = (14, 14, 254, 74)
-    _draw_panel(draw, title_box, radius=12)
-    draw.text((28, 26), title, font=title_font, fill=TEXT_DARK, anchor="la")
-    draw.text((28, 55), meta, font=meta_font, fill=TEXT_MUTED, anchor="la")
-    occupied.append(title_box)
-
-    street_names = []
-    seen_streets: set[str] = set()
-    for point in points:
-        street = str(point.get("street") or "").strip()
-        if street and street not in seen_streets:
-            seen_streets.add(street)
-            street_names.append(street)
-    streets_text = "Vie: " + " · ".join(street_names)
-    streets_font = _load_font(15, bold=True)
-    max_street_width = CARD_WIDTH - 300
-    words = streets_text.split(" ")
-    street_lines: list[str] = []
-    current = ""
-    for word in words:
-        trial = word if not current else f"{current} {word}"
-        if draw.textlength(trial, font=streets_font) <= max_street_width:
-            current = trial
-        else:
-            if current:
-                street_lines.append(current)
-            current = word
-    if current:
-        street_lines.append(current)
-    street_lines = street_lines[:3]
-    street_panel_height = 18 + 20 * len(street_lines)
-    streets_box = (270, 14, CARD_WIDTH - 14, 14 + street_panel_height)
-    _draw_panel(draw, streets_box, radius=12)
-    for line_index, line in enumerate(street_lines):
-        draw.text(
-            (286, 26 + line_index * 20),
-            line,
-            font=streets_font,
-            fill=TEXT_DARK,
-            anchor="la",
-        )
-    occupied.append(streets_box)
-
-    street_font = _load_font(18, bold=True)
-    for street, (x, y) in sorted(_street_positions(points, zoom, left, top).items()):
-        candidate_offsets = ((0, -34), (0, 34), (42, 0), (-42, 0), (0, 0))
-        for dx, dy in candidate_offsets:
-            position = (x + dx, y + dy)
-            box = _text_box(draw, position, street, font=street_font, anchor="mm", padding_x=6, padding_y=3)
-            if _intersects(box, occupied):
-                continue
-            draw.text(
-                position,
-                street,
-                font=street_font,
-                fill=TEXT_DARK,
-                anchor="mm",
-                stroke_width=4,
-                stroke_fill=(255, 255, 255),
+    if show_header:
+        _draw_map_header(draw, territory, points)
+    if show_markers:
+        for _point, px, py in _point_layout(points, zoom, left, top):
+            radius = 8
+            draw.ellipse(
+                [px - radius, py - radius, px + radius, py + radius],
+                fill=MAP_MARKER_FILL,
+                outline=MAP_MARKER_OUTLINE,
+                width=3,
             )
-            occupied.append(box)
-            break
-
-    marker_font = _load_font(13, bold=True)
-    civic_font = _load_font(16, bold=True)
-    point_positions: list[tuple[int, dict[str, Any], float, float]] = []
-    for sequence, point in enumerate(points, 1):
-        wx, wy = _latlon_to_world(float(point["lat"]), float(point["lon"]), zoom)
-        point_positions.append((sequence, point, wx - left, wy - top))
-
-    for sequence, point, px, py in point_positions:
-        radius = 12
-        draw.ellipse(
-            [px - radius, py - radius, px + radius, py + radius],
-            fill=MARKER_FILL,
-            outline=MARKER_OUTLINE,
-            width=3,
-        )
-        draw.text((px, py + 0.5), str(sequence), font=marker_font, fill="white", anchor="mm")
-
-        address = str(point.get("address") or "").strip()
-        street = str(point.get("street") or "").strip()
-        civic = address
-        if street and address.casefold().startswith(street.casefold()):
-            civic = address[len(street) :].strip(" ,-") or address
-        candidate_offsets = ((18, -22), (18, 22), (-18, -22), (-18, 22), (0, 29), (0, -29))
-        for dx, dy in candidate_offsets:
-            anchor = "la" if dx > 0 else "ra" if dx < 0 else "ma"
-            position = (px + dx, py + dy)
-            box = _text_box(draw, position, civic, font=civic_font, anchor=anchor, padding_x=7, padding_y=4)
-            if _intersects(box, occupied):
-                continue
-            _draw_panel(draw, box, radius=7)
-            draw.text(position, civic, font=civic_font, fill=TEXT_DARK, anchor=anchor)
-            occupied.append(box)
-            break
-
     attribution_font = _load_font(11)
-    attribution = "© OpenStreetMap contributors"
-    box = _text_box(
-        draw,
-        (CARD_WIDTH - 12, CARD_HEIGHT - 10),
-        attribution,
-        font=attribution_font,
-        anchor="rs",
-        padding_x=5,
-        padding_y=3,
-    )
-    _draw_panel(draw, box, radius=5)
-    draw.text(
-        (CARD_WIDTH - 12, CARD_HEIGHT - 10),
-        attribution,
-        font=attribution_font,
-        fill=TEXT_MUTED,
-        anchor="rs",
-    )
+    txt = "© OpenStreetMap contributors"
+    raw = draw.textbbox((CARD_WIDTH - 10, CARD_HEIGHT - 8), txt, font=attribution_font, anchor="rs")
+    box = (raw[0] - 4, raw[1] - 2, raw[2] + 4, raw[3] + 2)
+    draw.rounded_rectangle(box, radius=4, fill=(255, 255, 255), outline=(215, 215, 215), width=1)
+    draw.text((CARD_WIDTH - 10, CARD_HEIGHT - 8), txt, font=attribution_font, fill=TEXT_MUTED, anchor="rs")
 
 
-def _render_card(
+def _render_map_image(
     points: list[dict[str, Any]],
     territory: int,
     *,
     tile_cache_dir: Path,
+    show_header: bool,
+    show_markers: bool,
 ) -> tuple[Image.Image, int]:
     zoom = _choose_zoom(points)
     left, top, right, bottom = _viewport(points, zoom)
     tx0, ty0 = int(math.floor(left / TILE_SIZE)), int(math.floor(top / TILE_SIZE))
     tx1, ty1 = int(math.floor((right - 1) / TILE_SIZE)), int(math.floor((bottom - 1) / TILE_SIZE))
-
-    # Tiles are composited on a map-only surface. This prevents negative tile
-    # offsets from ever covering a header/legend, which was the RC10 bug.
     canvas = Image.new("RGB", (CARD_WIDTH, CARD_HEIGHT), (246, 247, 249))
     for tx in range(tx0, tx1 + 1):
         for ty in range(ty0, ty1 + 1):
@@ -385,94 +497,10 @@ def _render_card(
             px = int(round(tx * TILE_SIZE - left))
             py = int(round(ty * TILE_SIZE - top))
             canvas.paste(tile, (px, py))
-
-    _draw_clean_overlay(canvas, points, territory, zoom, left, top)
+    _draw_map_overlay(canvas, points, territory, zoom, left, top, show_header=show_header, show_markers=show_markers)
     return canvas, zoom
-
-
-def _fit_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> str:
-    if draw.textlength(text, font=font) <= max_width:
-        return text
-    ellipsis = "…"
-    candidate = text
-    while candidate and draw.textlength(candidate + ellipsis, font=font) > max_width:
-        candidate = candidate[:-1]
-    return (candidate.rstrip() + ellipsis) if candidate else ellipsis
-
-
-def _render_back_card(points: list[dict[str, Any]], territory: int) -> Image.Image:
-    canvas = Image.new("RGB", (CARD_WIDTH, CARD_HEIGHT), (250, 251, 253))
-    draw = ImageDraw.Draw(canvas)
-    title_font = _load_font(30, bold=True)
-    meta_font = _load_font(16)
-    heading_font = _load_font(15, bold=True)
-    row_font = _load_font(16)
-    row_bold = _load_font(16, bold=True)
-
-    draw.text((36, 34), f"Territorio {territory} · elenco indirizzi", font=title_font, fill=TEXT_DARK, anchor="la")
-    families = sum(int(point.get("families", 0)) for point in points)
-    draw.text(
-        (36, 72),
-        f"{len(points)} indirizzi · {families} famiglie · i numeri corrispondono ai marker della piantina",
-        font=meta_font,
-        fill=TEXT_MUTED,
-        anchor="la",
-    )
-    draw.line((36, 100, CARD_WIDTH - 36, 100), fill=(186, 198, 214), width=2)
-
-    rows_per_column = 16
-    column_gap = 28
-    column_width = (CARD_WIDTH - 72 - column_gap) // 2
-    row_height = 35
-    start_y = 130
-    max_rows = rows_per_column * 2
-    if len(points) > max_rows:
-        raise ValueError(
-            f"Territorio {territory}: {len(points)} indirizzi non entrano nel retro singolo ({max_rows})"
-        )
-
-    for column in range(2):
-        left = 36 + column * (column_width + column_gap)
-        draw.text((left, 116), "N°", font=heading_font, fill=TEXT_MUTED, anchor="la")
-        draw.text((left + 42, 116), "Indirizzo", font=heading_font, fill=TEXT_MUTED, anchor="la")
-        draw.text((left + column_width, 116), "Fam.", font=heading_font, fill=TEXT_MUTED, anchor="ra")
-
-    for index, point in enumerate(points, 1):
-        column = (index - 1) // rows_per_column
-        row = (index - 1) % rows_per_column
-        left = 36 + column * (column_width + column_gap)
-        y = start_y + row * row_height
-        if row % 2 == 0:
-            draw.rounded_rectangle(
-                (left - 6, y - 5, left + column_width + 6, y + row_height - 7),
-                radius=6,
-                fill=(244, 247, 251),
-            )
-        draw.ellipse((left, y, left + 24, y + 24), fill=MARKER_FILL)
-        draw.text((left + 12, y + 12), str(index), font=_load_font(11, bold=True), fill="white", anchor="mm")
-        address = str(point.get("address") or "").strip()
-        address = _fit_text(draw, address, row_font, column_width - 112)
-        draw.text((left + 42, y + 12), address, font=row_font, fill=TEXT_DARK, anchor="lm")
-        draw.text(
-            (left + column_width, y + 12),
-            str(int(point.get("families", 0))),
-            font=row_bold,
-            fill=TEXT_DARK,
-            anchor="rm",
-        )
-
-    draw.text(
-        (CARD_WIDTH - 36, CARD_HEIGHT - 26),
-        "Generatore di Territori · scheda retro",
-        font=_load_font(12),
-        fill=TEXT_MUTED,
-        anchor="ra",
-    )
-    return canvas
-
-
 def _remove_stale_cards(destination: Path) -> None:
-    for pattern in ("territorio_*_front.png", "territorio_*_front.jpg", "territorio_*_back.png", "territorio_*_back.jpg"):
+    for pattern in ("territorio_*_front.png", "territorio_*_front.jpg", "territorio_*_back.png", "territorio_*_back.jpg", "territorio_*_map_blank.png", "territorio_*_map_blank.jpg"):
         for path in destination.glob(pattern):
             path.unlink()
 
@@ -484,6 +512,9 @@ def export_static_osm_card_bundle(
     tile_cache_dir: Path,
     render_jpg: bool = False,
     render_backs: bool = True,
+    workbook_path: Path | None = None,
+    congregation_name: str = "",
+    render_blank_maps: bool = True,
 ) -> dict[str, Any]:
     destination.mkdir(parents=True, exist_ok=True)
     tile_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -494,50 +525,65 @@ def export_static_osm_card_bundle(
     fatal_fetch_error: str | None = None
     for territory in territories:
         points = _focus_points(map_payload, territory)
-        png_path = destination / f"territorio_{territory:03d}_front.png"
+        front_path = destination / f"territorio_{territory:03d}_front.png"
         if fatal_fetch_error is not None:
-            diagnostics.append(
-                {"territory": territory, "error": f"Saltato dopo errore iniziale tile OSM: {fatal_fetch_error}"}
-            )
+            diagnostics.append({"territory": territory, "error": f"Saltato dopo errore iniziale tile OSM: {fatal_fetch_error}"})
             continue
         try:
-            image, zoom = _render_card(points, territory, tile_cache_dir=tile_cache_dir)
-            image.save(png_path, format="PNG")
+            rows = _territory_rows_from_workbook(workbook_path, territory, points)
+            front = _render_front_table(rows, territory, congregation_name)
+            front.save(front_path, format="PNG")
             item: dict[str, Any] = {
                 "territory": territory,
                 "families": sum(int(point.get("families", 0)) for point in points),
                 "units": len(points),
-                "zoom": zoom,
-                "front_png": png_path.name,
-                "front_png_sha256": sha256_file(png_path),
+                "front_png": front_path.name,
+                "front_png_sha256": sha256_file(front_path),
             }
             if render_backs:
                 back_path = destination / f"territorio_{territory:03d}_back.png"
-                back = _render_back_card(points, territory)
+                back, zoom = _render_map_image(points, territory, tile_cache_dir=tile_cache_dir, show_header=True, show_markers=True)
                 back.save(back_path, format="PNG")
                 item["back_png"] = back_path.name
                 item["back_png_sha256"] = sha256_file(back_path)
+                item["zoom"] = zoom
+                if render_blank_maps:
+                    blank_path = destination / f"territorio_{territory:03d}_map_blank.png"
+                    blank_map, _ = _render_map_image(points, territory, tile_cache_dir=tile_cache_dir, show_header=False, show_markers=False)
+                    blank_map.save(blank_path, format="PNG")
+                    item["blank_map_png"] = blank_path.name
+                    item["blank_map_png_sha256"] = sha256_file(blank_path)
             if render_jpg:
-                jpg_path = destination / f"territorio_{territory:03d}_front.jpg"
-                image.convert("RGB").save(jpg_path, format="JPEG", quality=92, optimize=True)
-                item["front_jpg"] = jpg_path.name
-                item["front_jpg_sha256"] = sha256_file(jpg_path)
+                front_jpg = destination / f"territorio_{territory:03d}_front.jpg"
+                front.convert("RGB").save(front_jpg, format="JPEG", quality=92, optimize=True)
+                item["front_jpg"] = front_jpg.name
+                item["front_jpg_sha256"] = sha256_file(front_jpg)
                 if render_backs:
-                    back_jpg_path = destination / f"territorio_{territory:03d}_back.jpg"
-                    back.convert("RGB").save(back_jpg_path, format="JPEG", quality=92, optimize=True)
-                    item["back_jpg"] = back_jpg_path.name
-                    item["back_jpg_sha256"] = sha256_file(back_jpg_path)
+                    back_jpg = destination / f"territorio_{territory:03d}_back.jpg"
+                    back.convert("RGB").save(back_jpg, format="JPEG", quality=92, optimize=True)
+                    item["back_jpg"] = back_jpg.name
+                    item["back_jpg_sha256"] = sha256_file(back_jpg)
+                    if render_blank_maps:
+                        blank_jpg = destination / f"territorio_{territory:03d}_map_blank.jpg"
+                        blank_map.convert("RGB").save(blank_jpg, format="JPEG", quality=92, optimize=True)
+                        item["blank_map_jpg"] = blank_jpg.name
+                        item["blank_map_jpg_sha256"] = sha256_file(blank_jpg)
             items.append(item)
-        except TileFetchError as exc:  # pragma: no cover - network/runtime dependent
+            if len(items) == 1 or len(items) % 10 == 0 or len(items) == len(territories):
+                print(f"Cartine generate: {len(items)}/{len(territories)}", flush=True)
+        except TileFetchError as exc:  # pragma: no cover
             fatal_fetch_error = str(exc)
             diagnostics.append({"territory": territory, "error": fatal_fetch_error})
-        except Exception as exc:  # pragma: no cover - runtime dependent
+        except Exception as exc:  # pragma: no cover
             diagnostics.append({"territory": territory, "error": str(exc)})
     manifest = {
-        "schema_version": 2,
-        "style": "clean_static_osm_cards",
-        "front_design": "tight_fit_neutral_no_red_border",
+        "schema_version": 4,
+        "style": "table_front_map_back_blankmap_cards",
+        "front_design": "sample_table_style_no_citofoni_no_total",
+        "back_design": "clean_osm_map_with_plain_markers_and_header",
+        "blank_map_design": "plain_osm_crop_without_header_or_markers",
         "backs_enabled": render_backs,
+        "blank_maps_enabled": render_blank_maps,
         "count": len(items),
         "errors": diagnostics,
         "items": items,

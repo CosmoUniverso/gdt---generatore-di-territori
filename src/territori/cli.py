@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from territori import __version__
+from territori.campaign import export_campaign_workbook
 from territori.config import load_config
 from territori.domain import OperationMode
 from territori.errors import TerritoriError
@@ -48,6 +49,15 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--cards-jpg", action=argparse.BooleanOptionalAction, default=False, help="genera anche JPG statici per territorio")
     generate.add_argument("--cards-backs", action=argparse.BooleanOptionalAction, default=True, help="genera i retro con elenco indirizzi")
     generate.add_argument("--tile-cache", type=Path, help="directory cache per i tile OpenStreetMap")
+
+    campaign = sub.add_parser(
+        "campaign-export",
+        help="crea un censimento campagna ricomponendo gli indirizzi marcati indivisibili",
+    )
+    campaign.add_argument("--input", required=True, type=Path)
+    campaign.add_argument("--output", required=True, type=Path)
+    campaign.add_argument("--sheet", default="Master indirizzi")
+    campaign.add_argument("--json", action="store_true")
 
     review = sub.add_parser("review", help="mostra la coda di revisione di una run")
     review.add_argument("--run", required=True, type=Path)
@@ -123,6 +133,24 @@ def _cmd_generate(args: argparse.Namespace, raw_argv: list[str]) -> int:
     return 0 if result["status"] not in {"FAILED", "NEEDS_DATA_FIX"} else 7
 
 
+def _cmd_campaign_export(args: argparse.Namespace) -> int:
+    stats = export_campaign_workbook(
+        args.input.resolve(),
+        args.output.resolve(),
+        sheet_name=args.sheet,
+    )
+    payload = {"output": str(args.output.resolve()), **stats}
+    if args.json:
+        _json_print(payload)
+    else:
+        print(
+            f"campaign_groups={stats['campaign_groups']} "
+            f"rows={stats['rows_campaign']} families={stats['families_campaign']} "
+            f"output={args.output.resolve()}"
+        )
+    return 0
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
     path = args.run / "review_queue.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -161,6 +189,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
             tile_cache_dir=tile_cache_dir,
             render_jpg=args.cards_jpg,
             render_backs=args.cards_backs,
+            workbook_path=args.run / "Territori_v16.xlsx",
+            congregation_name=str(config.payload["municipality"].get("name", "")),
         )
     _json_print(payload)
     return 0
@@ -196,6 +226,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_validate(args)
         if args.command == "generate":
             return _cmd_generate(args, raw)
+        if args.command == "campaign-export":
+            return _cmd_campaign_export(args)
         if args.command == "review":
             return _cmd_review(args)
         if args.command == "compare":

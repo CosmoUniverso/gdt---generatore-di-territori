@@ -106,7 +106,7 @@ def prepare_dataset(
         raise DataQualityError(f"File richiesti mancanti: {missing}")
     with tempfile.TemporaryDirectory(prefix="territori-v16-config-") as directory:
         legacy_config_path = write_legacy_config(
-            config, Path(directory) / "config_missaglia_v13.json"
+            config, Path(directory) / "config_legacy_v13.json"
         )
         legacy_config = legacy.load_config(legacy_config_path)
         try:
@@ -119,7 +119,7 @@ def prepare_dataset(
                 data, geocode_audit, geocode_warnings = legacy.assign_coordinates(
                     data,
                     legacy_config,
-                    legacy.Settings(),
+                    legacy.Settings(city=str(config.payload["municipality"]["name"]), country=str(config.payload["municipality"].get("country", "IT"))),
                     cache,
                 )
         except DataQualityError:
@@ -139,7 +139,7 @@ def prepare_dataset(
                     data,
                     graph,
                     walking_cache,
-                    legacy.Settings(),
+                    legacy.Settings(city=str(config.payload["municipality"]["name"]), country=str(config.payload["municipality"].get("country", "IT"))),
                     legacy_config_path,
                     refresh=False,
                 )

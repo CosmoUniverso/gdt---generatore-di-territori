@@ -48,6 +48,11 @@ def assess_coordinates(
     assessments: list[CoordinateAssessment] = []
     for row in range(len(data)):
         address = str(data.loc[row, "Indirizzo completo"])
+        geocoding_address = (
+            str(data.loc[row, "Indirizzo geocodifica"])
+            if "Indirizzo geocodifica" in data.columns
+            else address
+        )
         street = str(data.loc[row, "Via"])
         lat = float(data.loc[row, "lat"]) if data.loc[row, "lat"] is not None else float("nan")
         lon = float(data.loc[row, "lon"]) if data.loc[row, "lon"] is not None else float("nan")
@@ -78,7 +83,7 @@ def assess_coordinates(
             reasons.append(explicit_data_blocks[row])
             approval = True
             action = "Verificare e approvare esplicitamente la coordinata prima della pubblicazione"
-        elif _norm(address) in manual:
+        elif _norm(geocoding_address) in manual or _norm(address) in manual:
             status = CoordinateStatus.VERIFIED
             confidence = 1.0
             reasons.append("Override manuale esplicito nella configurazione")
