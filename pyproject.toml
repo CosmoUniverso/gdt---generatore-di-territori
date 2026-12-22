@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "generatore-di-territori"
-version = "16.0.0rc11"
+version = "16.0.0rc15.post1"
 description = "Generatore, validatore e verificatore topologico di territori pedonali"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11,<3.15"
-authors = [{name = "GDT contributors"}]
+authors = [{name = "Generatore di Territori"}]
 dependencies = [
   "jsonschema>=4.23,<5",
   "networkx>=3.3,<4",
