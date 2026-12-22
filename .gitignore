@@ -4,11 +4,11 @@ __pycache__/
 .pytest_cache/
 .hypothesis/
 *.egg-info/
-build/
-dist/
 .env
 .env.*
-!.env.example
+*.pem
+*.key
+*credentials*.json
 *.xlsx
 *.xls
 *.pdf
@@ -16,6 +16,11 @@ dist/
 *.db
 *.graphml
 *.npz
+*.geojson
+*.html
+*.png
+*.jpg
+*.zip
 *.log
 data/
 runs/
