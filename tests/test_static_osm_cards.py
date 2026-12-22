@@ -58,12 +58,12 @@ def test_read_map_payload_extracts_points(tmp_path: Path) -> None:
     assert payload["points"][0]["territory"] == 1
 
 
-def test_single_point_keeps_neighbourhood_context() -> None:
+def test_single_point_keeps_reasonable_context() -> None:
     point = [{"lat": 45.0, "lon": 9.0}]
-    assert _choose_zoom(point) == 17
+    assert _choose_zoom(point) == 18
 
 
-def test_export_writes_clean_fronts_and_address_backs(tmp_path: Path, monkeypatch) -> None:
+def test_export_writes_table_front_map_back_and_blank_maps(tmp_path: Path, monkeypatch) -> None:
     def fake_fetch_tile(tile_cache_dir: Path, z: int, x: int, y: int, *, user_agent: str = ""):
         return Image.new("RGB", (256, 256), (240, 240, 240))
 
@@ -71,33 +71,32 @@ def test_export_writes_clean_fronts_and_address_backs(tmp_path: Path, monkeypatc
     destination = tmp_path / "cards"
     manifest = export_static_osm_card_bundle(_payload(), destination, tile_cache_dir=tmp_path / "cache")
 
-    assert manifest["schema_version"] == 2
-    assert manifest["style"] == "clean_static_osm_cards"
+    assert manifest["schema_version"] == 4
+    assert manifest["style"] == "table_front_map_back_blankmap_cards"
     assert manifest["count"] == 2
     assert manifest["errors"] == []
     assert (destination / "territorio_001_front.png").is_file()
     assert (destination / "territorio_001_back.png").is_file()
-    assert (destination / "territorio_002_front.png").is_file()
-    assert (destination / "territorio_002_back.png").is_file()
+    assert (destination / "territorio_001_map_blank.png").is_file()
     assert (destination / "manifest.json").is_file()
 
     front = Image.open(destination / "territorio_001_front.png").convert("RGB")
     assert front.size == (1024, 720)
-    # RC10 used a red header/border. The clean renderer must not paint it.
-    red_like_pixels = 0
-    for x in range(0, front.width, 32):
-        r, g, b = front.getpixel((x, 4))
-        if r > 160 and g < 80 and b < 80:
-            red_like_pixels += 1
-    assert red_like_pixels == 0
+    blue_pixels = 0
+    for x in range(100, 900, 60):
+        r, g, b = front.getpixel((x, 170))
+        if b > 100 and r < 120:
+            blue_pixels += 1
+    assert blue_pixels >= 6
 
     item = manifest["items"][0]
     assert item["front_png"].endswith("_front.png")
     assert item["back_png"].endswith("_back.png")
+    assert item["blank_map_png"].endswith("_map_blank.png")
     assert item["zoom"] >= 13
 
 
-def test_export_writes_front_and_back_jpgs(tmp_path: Path, monkeypatch) -> None:
+def test_export_writes_front_back_and_blank_jpgs(tmp_path: Path, monkeypatch) -> None:
     def fake_fetch_tile(tile_cache_dir: Path, z: int, x: int, y: int, *, user_agent: str = ""):
         return Image.new("RGB", (256, 256), (230, 230, 250))
 
@@ -111,8 +110,7 @@ def test_export_writes_front_and_back_jpgs(tmp_path: Path, monkeypatch) -> None:
     assert manifest["count"] == 2
     assert (tmp_path / "cards" / "territorio_001_front.jpg").is_file()
     assert (tmp_path / "cards" / "territorio_001_back.jpg").is_file()
-    assert manifest["items"][0]["front_jpg"].endswith(".jpg")
-    assert manifest["items"][0]["back_jpg"].endswith(".jpg")
+    assert (tmp_path / "cards" / "territorio_001_map_blank.jpg").is_file()
 
 
 def test_export_removes_stale_cards(tmp_path: Path, monkeypatch) -> None:
@@ -122,7 +120,7 @@ def test_export_removes_stale_cards(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("territori.export.static_osm_cards._fetch_tile", fake_fetch_tile)
     destination = tmp_path / "cards"
     destination.mkdir()
-    stale = destination / "territorio_999_front.png"
+    stale = destination / "territorio_999_map_blank.png"
     stale.write_bytes(b"old")
     export_static_osm_card_bundle(_payload(), destination, tile_cache_dir=tmp_path / "cache")
     assert not stale.exists()
