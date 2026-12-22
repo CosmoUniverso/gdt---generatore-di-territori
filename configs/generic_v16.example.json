@@ -22,10 +22,10 @@
     "manual_coordinates": {},
     "satellite_donor_preferences": {},
     "service_bbox": {
-      "max_lat": 46.0,
-      "max_lon": 10.0,
-      "min_lat": 45.0,
-      "min_lon": 8.0
+      "min_lat": -1.0,
+      "max_lat": 1.0,
+      "min_lon": -1.0,
+      "max_lon": 1.0
     },
     "special_territories": [],
     "street_aliases": {}
