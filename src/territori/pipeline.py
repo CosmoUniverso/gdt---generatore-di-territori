@@ -51,7 +51,7 @@ def _legacy_data_dir(input_path: Path, config: MunicipalityConfig, root: Path) -
     data_dir.mkdir(parents=True, exist_ok=True)
     mapping = {
         "Censimento_corretto_v13.xlsx": input_path.resolve(),
-        "rete_pedonale_missaglia_v13.graphml": config.resolve_path("graph"),
+        "rete_pedonale_legacy_v13.graphml": config.resolve_path("graph"),
         "geocodifica_cache_v13.sqlite": config.resolve_path("geocoding_cache"),
         "distanze_pedonali_v13.npz": config.resolve_path("walking_cache"),
     }
@@ -59,7 +59,7 @@ def _legacy_data_dir(input_path: Path, config: MunicipalityConfig, root: Path) -
         if not source.is_file():
             raise DataQualityError(f"File richiesto non trovato: {source}")
         _link_or_copy(source, data_dir / name)
-    write_legacy_config(config, data_dir / "config_missaglia_v13.json")
+    write_legacy_config(config, data_dir / "config_legacy_v13.json")
     return data_dir
 
 
@@ -569,6 +569,8 @@ def run_generation(
                 tile_cache_dir=resolved_tile_cache,
                 render_jpg=cards_jpg,
                 render_backs=cards_backs,
+                workbook_path=final_files["excel"],
+                congregation_name=str(config.payload["municipality"].get("name", "")),
             )
             report["artifacts"]["territory_cards_static_png"] = territory_cards_manifest
             final_files["report"].write_bytes(canonical_json_bytes(report))
