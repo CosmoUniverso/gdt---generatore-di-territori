@@ -47,53 +47,53 @@ def test_reviewed_coverage_keeps_raw_vector_and_actionable_units_visible() -> No
                 "street_alternation",
                 1.0,
                 (2, 3),
-                street="via baroni",
+                street="via alfa",
                 details={"alternating_windows": 1},
             ),
             TopologyAnomaly(
                 "street_fragmentation",
                 7.0,
                 (2, 3),
-                street="via baroni",
+                street="via alfa",
                 details={"fragmentations": 7},
             ),
             TopologyAnomaly(
                 "street_fragmentation",
                 1.0,
                 (4, 5),
-                street="via missaglia",
+                street="via gamma",
                 details={"fragmentations": 1},
             ),
         ]
     )
     rules = (
         ResidualDecisionRule(
-            "baroni",
+            "alfa",
             "accepted_exception",
             "corridoio lungo verificato",
             kinds=("street_alternation", "street_fragmentation"),
-            street="via baroni",
+            street="via alfa",
         ),
         ResidualDecisionRule(
-            "missaglia",
+            "gamma",
             "accepted_exception",
             "civici indivisibili e duplicati auditati",
             kinds=("street_fragmentation",),
-            street="via missaglia",
+            street="via gamma",
         ),
         ResidualDecisionRule(
-            "san_giacomo",
+            "esempio_gamma",
             "data_quality_blocked",
             "coordinate da verificare",
             kinds=("severe_island",),
-            address_contains=("Via Critica",),
+            address_contains=("Esempio Gamma",),
         ),
     )
     assessment = assess_residual_quality(
         _vector(3, 30, 10, 7, 41),
         _report(_vector(0, 7, 0, 1, 8), anomalies),
         rules=rules,
-        address_for_row=lambda row: "Via Via Critica 4" if row == 3 else f"Via {row}",
+        address_for_row=lambda row: "Via Esempio Gamma 4" if row == 3 else f"Via {row}",
     )
 
     assert assessment.baseline_priority_units == 91
